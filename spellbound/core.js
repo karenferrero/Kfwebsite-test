@@ -67,6 +67,10 @@ export function formatFromBinding(b) {
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
+// Goodreads has no fixed "did not finish" field, so people use a shelf or a tag for it.
+const isDNFShelf = (s) => !/series|trilogy/.test(s)
+  && /(^|-)(dnf|unfinished|abandoned|gave-up|(did-not|didn-?t|not|never|couldn-?t|could-not)-finish(ed)?)(-|$)/.test(s);
+
 export function parseGoodreads(text) {
   const [head, ...rows] = parseCSV(text);
   const col = Object.fromEntries((head || []).map((h, i) => [clean(h), i]));
@@ -74,19 +78,25 @@ export function parseGoodreads(text) {
     throw new Error('This file isn’t a Goodreads library export. Look for goodreads_library_export.csv.');
   }
   const books = [];
-  let skipped = 0;
+  const skipped = {};
   for (const r of rows) {
     const get = (name) => r[col[name]] ?? '';
     const full = clean(get('Title'));
     if (!full) continue;
-    if (clean(get('Exclusive Shelf')) !== 'read') { skipped++; continue; }
+    const shelf = clean(get('Exclusive Shelf')).toLowerCase();
+    const waiting = shelf === 'to-read' || shelf === 'currently-reading';
+    const dnf = !waiting && [shelf, ...get('Bookshelves').toLowerCase().split(',').map(clean)].some(isDNFShelf);
+    // Someone's own shelf counts as read when the book has a date, rating, or review.
+    const touched = validDate(get('Date Read')) || Number(get('My Rating')) > 0 || clean(get('My Review'));
+    if (waiting || (shelf !== 'read' && !dnf && !touched)) { skipped[shelf || 'no shelf'] = (skipped[shelf || 'no shelf'] || 0) + 1; continue; }
+    const date = validDate(get('Date Read'));
     const series = /^(.+?)\s*\(([^()]*#[^()]*)\)$/.exec(full);
     const isbn = (get('ISBN13') || get('ISBN')).replace(/[^0-9Xx]/g, '') || get('ISBN').replace(/[^0-9Xx]/g, '');
     books.push(normalizeBook({
       gid: clean(get('Book Id')), title: series ? series[1] : full, series: series ? series[2] : '',
       author: clean(get('Author')), isbn, pages: get('Number of Pages'),
-      format: formatFromBinding(get('Binding')), status: 'read', rating: get('My Rating'),
-      review: plainReview(get('My Review')), reads: [validDate(get('Date Read'))],
+      format: formatFromBinding(get('Binding')), status: dnf ? 'dnf' : 'read', source: dnf ? 'dnf' : 'read', rating: get('My Rating'),
+      review: plainReview(get('My Review')), reads: dnf ? [] : [date], stopped: date,
       added: validDate(get('Date Added')),
     }));
   }
@@ -108,11 +118,16 @@ export function mergeImport(state, incoming) {
       if (b.gid) byGid.set(b.gid, b);
       byKey.set(matchKey(b), b);
       added++;
-    } else if (!old.reads.length) {
-      Object.assign(old, { gid: b.gid, reads: b.reads, rating: old.rating || b.rating, review: old.review || b.review });
-      if (old.status === 'want') old.status = 'read';
+    } else if (!old.reads.length && old.status !== 'dnf') {
+      Object.assign(old, { gid: b.gid, source: b.source, reads: b.reads, rating: old.rating || b.rating, review: old.review || b.review });
+      if (old.status === 'want') Object.assign(old, { status: b.status, stopped: b.stopped });
       added++;
-    } else kept++;
+    } else {
+      // Imports made before unfinished books were recognized stored them as finished; correct those once.
+      if (b.status === 'dnf' && old.status === 'read' && old.gid && !old.source && old.reads.join() === b.stopped) Object.assign(old, { status: 'dnf', reads: [], stopped: b.stopped });
+      if (old.gid) old.source = b.source;
+      kept++;
+    }
   }
   return { added, kept };
 }
@@ -120,13 +135,14 @@ export function mergeImport(state, incoming) {
 // ---------- Shape checks, used for imports and restored backups ----------
 export function normalizeBook(b) {
   const int = (v, max) => Math.min(max, Math.max(0, Math.round(Number(v)) || 0));
-  const status = ['read', 'reading', 'want'].includes(b.status) ? b.status : 'read';
+  const status = ['read', 'reading', 'want', 'dnf'].includes(b.status) ? b.status : 'read';
   let reads = Array.isArray(b.reads) ? b.reads.map(validDate) : [];
   if (status === 'read' && !reads.length) reads = [''];
   return {
     id: String(b.id || uid()), gid: String(b.gid || ''), title: clean(b.title) || 'Untitled',
     series: clean(b.series), author: clean(b.author), isbn: String(b.isbn || ''), pages: int(b.pages, 99999),
     format: Object.hasOwn(FORMATS, b.format) ? b.format : 'print', status, rating: int(b.rating, 5),
+    stopped: status === 'dnf' ? validDate(b.stopped) : '', source: ['read', 'dnf'].includes(b.source) ? b.source : '',
     review: String(b.review || ''), reads: reads.sort(), added: validDate(b.added) || dayKey(),
     cover: int(b.cover, 1e12), coverTried: !!b.coverTried,
   };
@@ -150,7 +166,11 @@ export function restoreState(raw) {
 
 // ---------- Derived ----------
 export const isRead = (b) => b.reads.length > 0;
+export const isLogged = (b) => isRead(b) || b.status === 'dnf';
 export const lastRead = (b) => b.reads.reduce((a, d) => (d > a ? d : a), '');
+
+// When a book was last finished or set aside.
+export const lastDate = (b) => (b.stopped > lastRead(b) ? b.stopped : lastRead(b));
 
 export function streak(checkins, today = dayKey()) {
   const set = new Set(checkins);
@@ -174,6 +194,10 @@ export function diary(books) {
   }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
+// The diary plus books that were set aside. Those never count toward goals, badges, or totals.
+export const journal = (books) => [...diary(books), ...books.filter((b) => b.status === 'dnf').map((book) => ({ date: book.stopped, book, dnf: true }))]
+  .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
 export const booksInYear = (books, year) => diary(books).filter((e) => e.date.startsWith(`${year}-`));
 
 export function stats(books, year = '') {
@@ -195,6 +219,7 @@ export function stats(books, year = '') {
   }
   const formats = count(entries, (e) => e.book.format);
   return {
+    unfinished: books.filter((b) => b.status === 'dnf' && b.stopped.startsWith(year)).length,
     total: entries.length, undated: entries.filter((e) => !e.date).length,
     pages: entries.reduce((n, e) => n + e.book.pages, 0),
     average: rated.length ? rated.reduce((n, b) => n + b.rating, 0) / rated.length : 0,

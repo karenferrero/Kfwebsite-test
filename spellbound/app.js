@@ -35,7 +35,7 @@ const hash = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
 const coverURL = (n, size = 'M') => `https://covers.openlibrary.org/b/id/${n}-${size}.jpg`;
 const coverImg = (n) => `<img src="${coverURL(n)}" alt="" loading="lazy" decoding="async">`;
 const cover = (b, cls = '') => `<span class="cover tone${hash(b.title) % 5} ${cls}" data-cover="${esc(b.id)}" aria-hidden="true">
-  <span class="ct">${esc(b.title)}</span><span class="ca">${esc(b.author)}</span>${b.cover ? coverImg(b.cover) : ''}</span>`;
+  <span class="ct">${esc(b.title)}</span><span class="ca">${esc(b.author)}</span>${b.cover ? coverImg(b.cover) : ''}${b.status === 'dnf' ? '<span class="dnf">DNF</span>' : ''}</span>`;
 const stars = (n) => (n ? `<span class="stars" role="img" aria-label="${plural(n, 'star')}">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>` : '');
 const fmt = (f) => `<span class="fmt" title="${C.FORMATS[f]}">${icon(f)}<span class="sr">${C.FORMATS[f]}</span></span>`;
 const chip = (act, value, label, on) => `<button class="chip" data-act="${act}" data-v="${esc(value)}" aria-pressed="${on}">${label}</button>`;
@@ -85,16 +85,16 @@ function home() {
 }
 
 // ---------- Library ----------
-const tile = (b) => `<button class="tile" data-act="open" data-id="${esc(b.id)}" aria-label="${esc(`${b.title} by ${b.author}`)}">${cover(b)}<span class="meta">${stars(b.rating)}${fmt(b.format)}</span></button>`;
-const SORTS = { recent: 'Recently finished', rating: 'Highest rated', title: 'Title', author: 'Author' };
+const tile = (b) => `<button class="tile" data-act="open" data-id="${esc(b.id)}" aria-label="${esc(`${b.title} by ${b.author}${b.status === 'dnf' ? ', didn’t finish' : ''}${C.lastDate(b) ? `, ${nice(C.lastDate(b))}` : ''}`)}">${cover(b)}<span class="meta">${stars(b.rating)}${fmt(b.format)}</span>${C.isLogged(b) ? `<span class="when">${C.lastDate(b) ? nice(C.lastDate(b)) : 'No date'}</span>` : ''}</button>`;
+const SORTS = { recent: 'Most recent', rating: 'Highest rated', title: 'Title', author: 'Author' };
 function shelfBooks() {
-  const on = { read: C.isRead, reading: (b) => b.status === 'reading', want: (b) => b.status === 'want' }[ui.shelf];
+  const on = { read: C.isLogged, dnf: (b) => b.status === 'dnf', reading: (b) => b.status === 'reading', want: (b) => b.status === 'want' }[ui.shelf];
   const list = S.lists.find((l) => l.id === ui.list);
   const q = ui.q.trim().toLowerCase();
   const books = S.books.filter((b) => (list ? list.books.includes(b.id) : on(b)) && (!ui.format || b.format === ui.format)
     && (!q || `${b.title} ${b.series} ${b.author}`.toLowerCase().includes(q)));
   const by = {
-    recent: (a, b) => C.lastRead(b).localeCompare(C.lastRead(a)) || b.added.localeCompare(a.added),
+    recent: (a, b) => C.lastDate(b).localeCompare(C.lastDate(a)) || b.added.localeCompare(a.added),
     rating: (a, b) => b.rating - a.rating || a.title.localeCompare(b.title),
     title: (a, b) => a.title.localeCompare(b.title), author: (a, b) => a.author.localeCompare(b.author),
   }[ui.sort];
@@ -103,11 +103,12 @@ function shelfBooks() {
 function shelfGrid() {
   const books = shelfBooks();
   if (!books.length) return ui.q || ui.format ? '<p class="soft pad">No books match.</p>' : '<p class="soft pad">No books here yet.</p>';
-  return `<p class="soft">${plural(books.length, 'book')}</p><div class="grid">${books.map(tile).join('')}</div>`;
+  const dnf = ui.shelf === 'read' && !ui.list ? books.filter((b) => b.status === 'dnf').length : 0;
+  return `<p class="soft">${plural(books.length, 'book')}${dnf ? `, including ${dnf.toLocaleString()} you didn’t finish` : ''}</p><div class="grid">${books.map(tile).join('')}</div>`;
 }
 function library() {
   const list = S.lists.find((l) => l.id === ui.list);
-  const tabs = [['read', 'Read'], ['reading', 'Reading'], ['want', 'Want to read'], ['lists', 'Lists']];
+  const tabs = [['read', 'Read'], ['reading', 'Reading'], ['want', 'Want to read'], ['dnf', 'Didn’t finish'], ['lists', 'Lists']];
   const head = list
     ? `<header class="row"><button class="round" data-act="list" data-v="" aria-label="All lists">${icon('back')}</button><h1>${esc(list.name)}</h1><button class="link" data-act="editlist" data-v="${esc(list.id)}">Edit</button></header>`
     : `<h1>The Grimoire</h1><div class="chips">${tabs.map(([k, l]) => chip('shelf', k, l, ui.shelf === k)).join('')}</div>`;
@@ -124,10 +125,10 @@ function library() {
 
 // ---------- Diary ----------
 function diary() {
-  const entries = C.diary(S.books);
+  const entries = C.journal(S.books);
   if (!entries.length) return `<h1>Diary</h1>${empty('A blank page', 'Every book you finish is recorded here by date.', '<button class="btn" data-act="add">Add a book</button>')}`;
   let last = null, out = '';
-  for (const { date, book: b, reread } of entries) {
+  for (const { date, book: b, reread, dnf } of entries) {
     const month = date.slice(0, 7);
     if (month !== last) {
       if (last !== null) out += '</ul>';
@@ -135,7 +136,7 @@ function diary() {
       last = month;
     }
     out += `<li><button data-act="open" data-id="${esc(b.id)}"><span class="day">${date ? +date.slice(8) : '·'}</span>${cover(b, 'mini')}
-      <span class="what"><b>${esc(b.title)}</b><span class="soft">${esc(b.author)}</span><span class="meta">${stars(b.rating)}${fmt(b.format)}${reread ? `<span class="fmt" title="Reread">${icon('again')}<span class="sr">Reread</span></span>` : ''}</span></span></button></li>`;
+      <span class="what"><b>${esc(b.title)}</b><span class="soft">${esc(b.author)}</span><span class="meta">${stars(b.rating)}${fmt(b.format)}${reread ? `<span class="fmt" title="Reread">${icon('again')}<span class="sr">Reread</span></span>` : ''}${dnf ? '<span class="tag">Didn’t finish</span>' : ''}</span></span></button></li>`;
   }
   return `<h1>Diary</h1>${out}</ul>`;
 }
@@ -159,6 +160,7 @@ function crystal() {
   return `<h1>The Crystal Ball</h1><div class="chips scroll">${chip('year', '', 'All time', !y)}${years.map((v) => chip('year', v, v, y === v)).join('')}</div>
   <div class="facts"><p class="big"><b>${s.total.toLocaleString()}</b> ${s.total === 1 ? 'book' : 'books'}</p>
     <dl><div><dt>Pages</dt><dd>${s.pages.toLocaleString()}</dd></div><div><dt>Average rating</dt><dd>${s.average ? s.average.toFixed(1) : 'None yet'}</dd></div><div><dt>Best streak</dt><dd>${plural(st.best, 'day')}</dd></div></dl></div>
+  ${s.unfinished ? `<p class="soft">${plural(s.unfinished, 'more book')} you didn’t finish, not counted here.</p>` : ''}
   ${s.total ? `${recap}
   <section class="panel"><h2>${y ? 'Books by month' : 'Books by year'}</h2>
     <ul class="cols">${s.timeline.map(([k, n]) => `<li><b>${n || ''}</b><u style="height:${(n / max) * 110}px"></u><span aria-hidden="true">${y ? MONTHS[k][0] : `’${String(k).slice(2)}`}</span><span class="sr">${y ? MONTHS[k] : k}: ${n}</span></li>`).join('')}</ul>
@@ -191,14 +193,16 @@ function showBook(id) {
   const b = book(id);
   if (!b) return;
   const fav = S.favorites.includes(id), I = `data-id="${esc(id)}"`;
-  const next = { want: ['start', 'Start reading'], reading: ['finish', 'I finished it'], read: ['start', 'Read it again'] }[b.status];
+  const next = { want: ['start', 'Start reading'], reading: ['finish', 'I finished it'], read: ['start', 'Read it again'], dnf: ['start', 'Try it again'] }[b.status];
   openSheet(`<div class="bookhead">${cover(b, 'large')}<div><h3>${esc(b.title)}</h3>${b.series ? `<p class="soft">${esc(b.series)}</p>` : ''}<p>${esc(b.author)}</p>
-      <p class="meta">${icon(b.format)}${C.FORMATS[b.format]}${b.pages ? `, ${plural(b.pages, 'page')}` : ''}</p>${stars(b.rating)}</div></div>
+      <p class="meta">${icon(b.format)}${C.FORMATS[b.format]}${b.pages ? `, ${plural(b.pages, 'page')}` : ''}</p>${stars(b.rating)}${b.status === 'dnf' ? '<p><span class="tag">Didn’t finish</span></p>' : ''}</div></div>
     <div class="actions"><button class="btn" data-act="${next[0]}" ${I}>${next[1]}</button>
       ${C.isRead(b) ? `<button class="btn quiet" data-act="fav" ${I} aria-pressed="${fav}">${icon('heart', fav ? 'full' : '')}Favorite</button>` : ''}
+      ${b.status === 'reading' ? `<button class="btn quiet" data-act="stop" ${I}>Didn’t finish</button>` : ''}
       <button class="btn quiet" data-act="edit" ${I}>Edit</button></div>
-    ${C.isRead(b) ? `<h3>Review</h3>${b.review ? `<p class="review">${esc(b.review)}</p>` : `<p class="soft">No review yet. <button class="link" data-act="edit" ${I}>Write one</button></p>`}
-    <h3>Finished</h3><p>${b.reads.map((d) => (d ? nice(d) : 'Date unknown')).join('<br>')}</p>` : ''}
+    ${C.isLogged(b) ? `<h3>Review</h3>${b.review ? `<p class="review">${esc(b.review)}</p>` : `<p class="soft">No review yet. <button class="link" data-act="edit" ${I}>Write one</button></p>`}
+    ${b.reads.length ? `<h3>Finished</h3><p>${b.reads.map((d) => (d ? nice(d) : 'Date unknown')).join('<br>')}</p>` : ''}
+    ${b.status === 'dnf' ? `<h3>Stopped reading</h3><p>${b.stopped ? nice(b.stopped) : 'Date unknown'}</p>` : ''}` : ''}
     <h3>Lists</h3><div class="chips">${S.lists.map((l) => `<button class="chip" data-act="inlist" data-v="${esc(l.id)}" ${I} aria-pressed="${l.books.includes(id)}">${esc(l.name)}</button>`).join('')}
       <button class="chip" data-act="editlist" data-v="" ${I}>${icon('plus')}New list</button></div>`, 'Book');
 }
@@ -214,10 +218,11 @@ function showForm(mode, b) {
   const body = mode === 'finish'
     ? `<div class="bookhead">${cover(b)}<div><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p></div></div>
        <label>Date finished<input type="date" name="finished" value="${C.dayKey()}" max="${C.dayKey()}"></label>${rate}<fieldset><legend>Format</legend>${f}</fieldset>`
-    : `<fieldset><legend>Shelf</legend>${radios('status', [['reading', 'Reading'], ['read', 'Read'], ['want', 'Want to read']], b.status)}</fieldset>
+    : `<fieldset><legend>Shelf</legend>${radios('status', [['reading', 'Reading'], ['read', 'Read'], ['want', 'Want to read'], ['dnf', 'Didn’t finish']], b.status)}</fieldset>
        <fieldset><legend>Format</legend>${f}</fieldset>
        <div class="readonly ${mode === 'edit' && C.isRead(b) ? 'always' : ''}">${rate}
-         <fieldset><legend>Finished on</legend><div id="dates">${(b.reads.length ? b.reads : [mode === 'add' ? C.dayKey() : '']).map(dateRow).join('')}</div><button type="button" class="link" data-act="adddate">Add another read</button></fieldset></div>
+         <label class="stopped">Stopped reading on<input type="date" name="stopped" value="${mode === 'add' ? C.dayKey() : b.stopped || C.lastRead(b)}" max="${C.dayKey()}"></label>
+         <fieldset class="finishes"><legend>Finished on</legend><div id="dates">${(b.reads.length ? b.reads : [mode === 'add' ? C.dayKey() : b.stopped]).map(dateRow).join('')}</div><button type="button" class="link" data-act="adddate">Add another read</button></fieldset></div>
        <label>Title<input name="title" required value="${esc(b.title)}"></label><label>Author<input name="author" value="${esc(b.author)}"></label>
        <label>Series<input name="series" value="${esc(b.series)}"></label><label>Pages<input name="pages" type="number" inputmode="numeric" min="0" max="99999" value="${b.pages || ''}"></label>`;
   openSheet(`<form id="bookform">${body}<button class="btn wide">${mode === 'finish' ? 'Finish the book' : mode === 'add' ? 'Add to library' : 'Save'}</button></form>
@@ -230,7 +235,9 @@ function submitBook(form) {
   else {
     const keepsReads = d.get('status') === 'read' || (mode === 'edit' && before);
     Object.assign(next, { status: d.get('status'), title: d.get('title'), author: d.get('author'), series: d.get('series'), pages: d.get('pages'), reads: keepsReads ? d.getAll('read') : [] });
-    if (!keepsReads) Object.assign(next, { rating: 0, review: '' });
+    // Marking a finished book as unfinished turns its latest finish into the day it was set aside.
+    if (next.status === 'dnf') Object.assign(next, { stopped: d.get('stopped'), reads: mode === 'add' ? [] : b.status === 'read' ? b.reads.slice(0, -1) : b.reads });
+    else if (mode === 'add' && !keepsReads) Object.assign(next, { rating: 0, review: '' });
     if (mode === 'edit' && (next.title !== b.title || next.author !== b.author) && !b.cover) next.coverTried = false;
   }
   const saved = C.normalizeBook(next), i = S.books.findIndex((x) => x.id === saved.id);
@@ -330,7 +337,7 @@ const needsInstall = () => isiOS && !navigator.standalone;
 function showSettings() {
   openSheet(`<section><h3>Import from Goodreads</h3>
       <ol><li>On a computer, open Goodreads and go to My Books, then Import and Export.</li><li>Choose Export Library and download the file.</li><li>Send it to your phone with AirDrop, iCloud Drive, or email, and save it to Files.</li></ol>
-      <p class="soft">Only books on your Read shelf come in. Importing again later won’t create duplicates.</p>
+      <p class="soft">Every book you’ve read comes in, including ones you didn’t finish. Your Want to Read shelf stays out. Importing again later won’t create duplicates.</p>
       <label class="btn file">Choose Goodreads file<input type="file" id="gr"></label></section>
     <section><h3>Backup</h3><p>Your library is stored only on this phone. Save a copy to Files or iCloud Drive now and then.</p>
       <p class="soft">${S.lastBackup ? `Last backup: ${nice(S.lastBackup)}` : 'No backup yet.'}</p>
@@ -340,13 +347,15 @@ function showSettings() {
 async function readGoodreads(file) {
   try {
     const { books, skipped } = C.parseGoodreads(await file.text());
-    if (!books.length) return toast('That file has no books on the Read shelf.');
-    const mine = books.filter((b) => b.rating || b.review);
-    ui.pending = { books, mine };
-    openSheet(`<p class="big"><b>${books.length.toLocaleString()}</b> read ${books.length === 1 ? 'book' : 'books'}</p>
-      ${mine.length && mine.length < books.length ? `<fieldset class="which"><legend>Which ones should come in?</legend>${radios('which', [['mine', `Rated or reviewed<b>${mine.length.toLocaleString()}</b>`], ['all', `Everything I’ve read<b>${books.length.toLocaleString()}</b>`]], 'mine')}</fieldset>` : ''}
-      <p>${plural(books.filter((b) => b.rating).length, 'rating')} and ${plural(books.filter((b) => b.review).length, 'review')} will come with them.</p>
-      ${skipped ? `<p class="soft">Leaving out ${plural(skipped, 'book')} that ${skipped === 1 ? 'isn’t' : 'aren’t'} on your Read shelf.</p>` : ''}
+    if (!books.length) return toast('That file has no books you’ve read.');
+    ui.pending = { books };
+    const n = (test) => books.filter(test).length, dnf = n((b) => b.status === 'dnf'), undated = n((b) => !C.lastDate(b));
+    const names = { 'to-read': 'Want to Read', 'currently-reading': 'Currently Reading' };
+    openSheet(`<p class="big"><b>${books.length.toLocaleString()}</b> ${books.length === 1 ? 'book' : 'books'}</p>
+      <ul class="sums"><li>${(books.length - dnf).toLocaleString()} finished</li><li>${dnf.toLocaleString()} you didn’t finish</li>
+        <li>${plural(n((b) => b.rating), 'rating')} and ${plural(n((b) => b.review), 'review')}</li>
+        <li>${(books.length - undated).toLocaleString()} with a date${undated ? `, ${undated.toLocaleString()} without one in Goodreads` : ''}</li></ul>
+      ${Object.keys(skipped).length ? `<p class="soft">Staying out: ${Object.entries(skipped).map(([k, v]) => `${esc(names[k] || k)} (${v.toLocaleString()})`).join(', ')}.</p>` : ''}
       <button class="btn wide" data-act="doimport">Add to Spellbound</button>`, 'Ready to import');
   } catch (e) { toast(e.message); }
 }
@@ -389,6 +398,7 @@ const actions = {
     if (won.length) celebrate(null, won); else if (!had) toast('Candle lit. Happy reading!');
   },
   finish: (d) => showForm('finish', book(d.id)), edit: (d) => showForm('edit', book(d.id)),
+  stop: (d) => showForm('edit', { ...book(d.id), status: 'dnf', stopped: C.dayKey() }),
   start(d) { book(d.id).status = 'reading'; changed(); sheet.close(); toast('Enjoy the story!'); },
   fav(d) {
     if (S.favorites.includes(d.id)) S.favorites = S.favorites.filter((x) => x !== d.id);
@@ -427,8 +437,7 @@ const actions = {
   manual: () => showForm('add', { ...C.normalizeBook({ title: '-', status: 'reading' }), title: $('#find input')?.value || '' }),
   pick: (d) => showForm('add', C.normalizeBook({ ...ui.results[d.v], status: 'reading' })),
   async doimport() {
-    const onlyMine = $('[name=which]:checked', sheet)?.value === 'mine';
-    const { added, kept } = C.mergeImport(S, onlyMine ? ui.pending.mine : ui.pending.books);
+    const { added, kept } = C.mergeImport(S, ui.pending.books);
     ui.pending = null;
     C.awardBadges(S);
     if (!await persist()) return;

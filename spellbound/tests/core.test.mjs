@@ -13,7 +13,7 @@ const csv = [HEAD,
 test('Goodreads import takes only read books and keeps their details', () => {
   const { books, skipped } = c.parseGoodreads(csv);
   assert.equal(books.length, 2);
-  assert.equal(skipped, 2);
+  assert.deepEqual(skipped, { 'to-read': 1, 'currently-reading': 1 });
   const [a, b] = books;
   assert.deepEqual([a.title, a.series, a.author, a.rating, a.pages, a.isbn, a.reads], ['The Made-Up Wind', 'Pretend Saga, #1', 'Ann Example', 5, 662, '9780316556347', ['2024-03-09']]);
   assert.equal(a.review, 'Loved it, "truly".\n\nWould read & reread.');
@@ -83,4 +83,29 @@ test('a backup round-trips and bad files are refused', () => {
   s.lists[0].books.pop();
   assert.deepEqual(back, s);
   assert.throws(() => c.restoreState({}), /backup/);
+});
+
+const line = (id, o) => [id, o.title, 'Ed Example', '', '', '', '', o.rating || 0, 4, 'P', 'Paperback', 300, 2020, 2020, o.date || '', '2023/01/02', `"${o.tags || ''}"`, '', o.shelf, '', '', '', 1, 0].join(',');
+const dnfCSV = [HEAD, line(1, { title: 'Own shelf', shelf: 'did-not-finish', date: '2024/02/03' }), line(2, { title: 'Tagged', shelf: 'read', tags: 'fantasy, dnf', date: '2024/02/04', rating: 2 }),
+  line(3, { title: 'Series', shelf: 'read', tags: 'unfinished-series' }), line(4, { title: 'Custom', shelf: 'beach', rating: 4 }), line(5, { title: 'Wish', shelf: 'wishlist' }),
+  line(6, { title: 'TBR', shelf: 'to-read', tags: 'to-read, dnf', date: '2020/01/01', rating: 5 })].join('\n');
+
+test('unfinished books are imported and marked, and TBR never is', () => {
+  const { books, skipped } = c.parseGoodreads(dnfCSV);
+  assert.deepEqual(books.map((b) => [b.title, b.status, b.reads, b.stopped]), [['Own shelf', 'dnf', [], '2024-02-03'], ['Tagged', 'dnf', [], '2024-02-04'], ['Series', 'read', [''], ''], ['Custom', 'read', [''], '']]);
+  assert.deepEqual(skipped, { wishlist: 1, 'to-read': 1 });
+  const s = c.stats(books, '2024');
+  assert.deepEqual([s.total, s.unfinished], [0, 2]);
+  assert.deepEqual(c.journal(books).slice(0, 2).map((e) => [e.date, e.dnf]), [['2024-02-04', true], ['2024-02-03', true]]);
+});
+
+test('an older import is corrected once, and later edits stay', () => {
+  const s = c.newState(), fresh = () => c.parseGoodreads(dnfCSV).books;
+  s.books.push(c.normalizeBook({ gid: '2', title: 'Tagged', author: 'Ed Example', reads: ['2024-02-04'] }));
+  c.mergeImport(s, fresh());
+  assert.equal(s.books.length, 4);
+  assert.deepEqual([s.books[0].status, s.books[0].reads], ['dnf', []]);
+  Object.assign(s.books[0], { status: 'read', reads: ['2024-02-04'], stopped: '' });
+  assert.deepEqual(c.mergeImport(s, fresh()), { added: 0, kept: 4 });
+  assert.equal(s.books[0].status, 'read');
 });
