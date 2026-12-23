@@ -109,3 +109,10 @@ test('an older import is corrected once, and later edits stay', () => {
   assert.deepEqual(c.mergeImport(s, fresh()), { added: 0, kept: 4 });
   assert.equal(s.books[0].status, 'read');
 });
+
+test('covers match on title and author, never a different book', () => {
+  const docs = [{ title: 'Moon Messiah', author_name: ['Fay Example'], cover_i: 1 }, { title: 'Moon', author_name: ['Someone Else'], cover_i: 2 }, { title: 'Moon', author_name: ['Fay Example'] }, { title: 'Moon', author_name: ['Fay Example'], cover_i: 4 }];
+  assert.equal(c.matchCover({ title: 'Moon: A Novel', author: 'Fay Example' }, docs), 4);
+  assert.equal(c.matchCover({ title: 'Sun', author: 'Fay Example' }, docs), 0);
+  assert.equal(c.coverQuery([{ title: 'Say "Hi": Sub', author: 'Al Example Jr.' }, { title: 'B', author: '' }]), '(title:"Say Hi" AND author:"Example") OR (title:"B")');
+});

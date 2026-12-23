@@ -104,7 +104,7 @@ function shelfGrid() {
   const books = shelfBooks();
   if (!books.length) return ui.q || ui.format ? '<p class="soft pad">No books match.</p>' : '<p class="soft pad">No books here yet.</p>';
   const dnf = ui.shelf === 'read' && !ui.list ? books.filter((b) => b.status === 'dnf').length : 0;
-  return `<p class="soft">${plural(books.length, 'book')}${dnf ? `, including ${dnf.toLocaleString()} you didn’t finish` : ''}</p><div class="grid">${books.map(tile).join('')}</div>`;
+  return `<p class="soft">${plural(books.length, 'book')}${dnf ? `, including ${dnf.toLocaleString()} you didn’t finish` : ''}</p><p class="soft covernote">${coverNote()}</p><div class="grid">${books.map(tile).join('')}</div>`;
 }
 function library() {
   const list = S.lists.find((l) => l.id === ui.list);
@@ -295,41 +295,50 @@ async function search(q) {
   }
 }
 
-// Looks up missing covers in the background: by ISBN in batches, then one at a time by title.
-let finding = false;
-async function findCovers() {
-  if (finding || !navigator.onLine) return;
-  finding = true;
-  const pause = () => new Promise((r) => setTimeout(r, 1200));
-  const need = () => S.books.filter((b) => !b.cover && !b.coverTried);
-  const byISBN = new Set();
-  const found = (b, n) => {
-    b.cover = n;
-    for (const el of document.querySelectorAll(`[data-cover="${CSS.escape(b.id)}"]`)) if (!$('img', el)) el.insertAdjacentHTML('beforeend', coverImg(n));
-  };
-  try {
-    for (;;) {
-      const batch = need().filter((b) => b.isbn && !byISBN.has(b.id)).slice(0, 20);
-      if (!batch.length) break;
-      const docs = await ol({ q: `isbn:(${batch.map((b) => b.isbn).join(' OR ')})`, limit: 40, fields: 'cover_i,isbn' });
-      for (const b of batch) {
-        byISBN.add(b.id);
-        const hit = docs.find((d) => d.cover_i > 0 && d.isbn?.includes(b.isbn));
-        if (hit) found(b, hit.cover_i);
-      }
-      await persist();
-      await pause();
-    }
-    for (let b; (b = need()[0]);) {
-      const docs = await ol({ title: b.title.split(':')[0], ...(b.author && { author: b.author }), limit: 5, fields: 'cover_i' });
-      const hit = docs.find((d) => d.cover_i > 0);
-      b.coverTried = true;
-      if (hit) found(b, hit.cover_i);
-      await persist();
-      await pause();
-    }
-  } catch { /* Offline or busy: the next launch picks up where this left off. */ } finally { finding = false; }
+// Looks up missing covers in the background, newest reads first: by ISBN, then by title and author, both in batches.
+let finding = false, searchedISBN = new Set();
+const needCover = () => S.books.filter((b) => !b.cover && !b.coverTried);
+const coverNote = () => { const n = needCover().length; return finding && n ? `Looking for covers: ${n.toLocaleString()} to go. Keep Spellbound open.` : ''; };
+const showCoverNote = () => { for (const el of document.querySelectorAll('.covernote')) el.textContent = coverNote(); };
+function setCover(b, n) {
+  b.cover = n;
+  for (const el of document.querySelectorAll(`[data-cover="${CSS.escape(b.id)}"]`)) if (!$('img', el)) el.insertAdjacentHTML('beforeend', coverImg(n));
 }
+async function findCovers() {
+  if (finding || !navigator.onLine || !needCover().length) return;
+  finding = true;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let failures = 0;
+  while (needCover().length && failures < 6) {
+    showCoverNote();
+    const need = needCover().sort((x, y) => C.lastDate(y).localeCompare(C.lastDate(x)));
+    const isbn = need.filter((b) => b.isbn && !searchedISBN.has(b.id)).slice(0, 20);
+    const batch = isbn.length ? isbn : need.slice(0, 10);
+    try {
+      if (isbn.length) {
+        const docs = await ol({ q: `isbn:(${batch.map((b) => b.isbn).join(' OR ')})`, limit: 40, fields: 'cover_i,isbn' });
+        for (const b of batch) {
+          searchedISBN.add(b.id);
+          const hit = docs.find((d) => d.cover_i > 0 && d.isbn?.includes(b.isbn));
+          if (hit) setCover(b, hit.cover_i);
+        }
+      } else {
+        const docs = await ol({ q: C.coverQuery(batch), limit: 100, fields: 'title,author_name,cover_i' });
+        for (const b of batch) {
+          b.coverTried = true;
+          const n = C.matchCover(b, docs);
+          if (n) setCover(b, n);
+        }
+      }
+      failures = 0;
+      await persist();
+      await wait(1200);
+    } catch { failures++; await wait(Math.min(30000, 2000 * 2 ** failures)); }
+  }
+  finding = false;
+  showCoverNote();
+}
+addEventListener('online', findCovers);
 
 // ---------- Settings, import, backup ----------
 const isiOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -339,6 +348,8 @@ function showSettings() {
       <ol><li>On a computer, open Goodreads and go to My Books, then Import and Export.</li><li>Choose Export Library and download the file.</li><li>Send it to your phone with AirDrop, iCloud Drive, or email, and save it to Files.</li></ol>
       <p class="soft">Every book you’ve read comes in, including ones you didn’t finish. Your Want to Read shelf stays out. Importing again later won’t create duplicates.</p>
       <label class="btn file">Choose Goodreads file<input type="file" id="gr"></label></section>
+    ${S.books.some((b) => !b.cover) ? `<section><h3>Book covers</h3><p>${plural(S.books.filter((b) => !b.cover).length, 'book')} without a cover picture.</p><p class="soft covernote">${coverNote()}</p>
+      <button class="btn quiet" data-act="recover">Look again</button></section>` : ''}
     <section><h3>Backup</h3><p>Your library is stored only on this phone. Save a copy to Files or iCloud Drive now and then.</p>
       <p class="soft">${S.lastBackup ? `Last backup: ${nice(S.lastBackup)}` : 'No backup yet.'}</p>
       <div class="actions"><button class="btn" data-act="backup">Save a backup</button><label class="btn quiet file">Restore a backup<input type="file" id="restore"></label></div></section>
@@ -447,6 +458,11 @@ const actions = {
     findCovers();
   },
   dorestore() { S = ui.pending.state; ui.pending = null; persist(); sheet.close(); go('home'); toast('Your library is back.'); findCovers(); },
+  recover() {
+    searchedISBN = new Set();
+    for (const b of S.books) if (!b.cover) b.coverTried = false;
+    sheet.close(); go('library'); toast('Looking for covers.'); findCovers();
+  },
   endmagic() { magic.hidden = true; magic.innerHTML = ''; },
 };
 
@@ -483,7 +499,9 @@ sheet.addEventListener('close', () => { document.body.append(toastEl); sheet.inn
 // The app can stay open overnight, so refresh the streak when it comes back.
 let shownDay = C.dayKey();
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && shownDay !== C.dayKey()) { shownDay = C.dayKey(); render(); }
+  if (document.hidden) return;
+  findCovers();
+  if (shownDay !== C.dayKey()) { shownDay = C.dayKey(); render(); }
 });
 
 try {

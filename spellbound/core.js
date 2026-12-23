@@ -257,3 +257,15 @@ export function awardBadges(state) {
   for (const b of won) state.badges[b.id] = dayKey();
   return won;
 }
+
+// ---------- Cover matching ----------
+const words = (s) => String(s).split(':')[0].replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
+const surname = (s) => String(s).replace(/["\\]/g, ' ').replace(/,?\s+(jr|sr|ii|iii|phd)\.?$/i, '').trim().split(/\s+/).pop();
+const plain = (s) => String(s).normalize('NFD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export const coverQuery = (books) => books.map((b) => `(title:"${words(b.title)}"${b.author ? ` AND author:"${surname(b.author)}"` : ''})`).join(' OR ');
+export function matchCover(book, docs) {
+  const title = plain(words(book.title)), who = plain(surname(book.author));
+  const same = docs.filter((d) => d.cover_i > 0 && (!who || (d.author_name || []).some((n) => plain(n).includes(who))));
+  const hit = same.find((d) => plain(d.title) === plain(book.title)) || same.find((d) => plain(words(d.title)) === title);
+  return hit ? hit.cover_i : 0;
+}
