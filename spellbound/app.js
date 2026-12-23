@@ -341,8 +341,10 @@ async function readGoodreads(file) {
   try {
     const { books, skipped } = C.parseGoodreads(await file.text());
     if (!books.length) return toast('That file has no books on the Read shelf.');
-    ui.pending = { books };
+    const mine = books.filter((b) => b.rating || b.review);
+    ui.pending = { books, mine };
     openSheet(`<p class="big"><b>${books.length.toLocaleString()}</b> read ${books.length === 1 ? 'book' : 'books'}</p>
+      ${mine.length && mine.length < books.length ? `<fieldset class="which"><legend>Which ones should come in?</legend>${radios('which', [['mine', `Rated or reviewed<b>${mine.length.toLocaleString()}</b>`], ['all', `Everything I’ve read<b>${books.length.toLocaleString()}</b>`]], 'mine')}</fieldset>` : ''}
       <p>${plural(books.filter((b) => b.rating).length, 'rating')} and ${plural(books.filter((b) => b.review).length, 'review')} will come with them.</p>
       ${skipped ? `<p class="soft">Leaving out ${plural(skipped, 'book')} that ${skipped === 1 ? 'isn’t' : 'aren’t'} on your Read shelf.</p>` : ''}
       <button class="btn wide" data-act="doimport">Add to Spellbound</button>`, 'Ready to import');
@@ -425,7 +427,8 @@ const actions = {
   manual: () => showForm('add', { ...C.normalizeBook({ title: '-', status: 'reading' }), title: $('#find input')?.value || '' }),
   pick: (d) => showForm('add', C.normalizeBook({ ...ui.results[d.v], status: 'reading' })),
   async doimport() {
-    const { added, kept } = C.mergeImport(S, ui.pending.books);
+    const onlyMine = $('[name=which]:checked', sheet)?.value === 'mine';
+    const { added, kept } = C.mergeImport(S, onlyMine ? ui.pending.mine : ui.pending.books);
     ui.pending = null;
     C.awardBadges(S);
     if (!await persist()) return;

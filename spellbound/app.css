@@ -112,3 +112,4 @@ form:not(.find){display:grid;gap:18px}form label{display:grid;gap:6px;font-weigh
 @keyframes spark{0%{transform:none;opacity:0}15%{opacity:1}100%{transform:translate(var(--x),var(--y)) rotate(120deg);opacity:0}}
 @media(prefers-reduced-motion:reduce){*,::before,::backdrop{animation:none!important;transition:none!important}}
 main[data-tab=library] .chips{gap:6px}main[data-tab=library] .chip{padding:6px 11px;font-size:16px;gap:5px}
+.which{margin:16px 0}
