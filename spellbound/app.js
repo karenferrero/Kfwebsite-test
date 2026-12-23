@@ -39,6 +39,8 @@ const cover = (b, cls = '') => `<span class="cover tone${hash(b.title) % 5} ${cl
 const stars = (n) => (n ? `<span class="stars" role="img" aria-label="${plural(n, 'star')}">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>` : '');
 const fmt = (f) => `<span class="fmt" title="${C.FORMATS[f]}">${icon(f)}<span class="sr">${C.FORMATS[f]}</span></span>`;
 const chip = (act, value, label, on) => `<button class="chip" data-act="${act}" data-v="${esc(value)}" aria-pressed="${on}">${label}</button>`;
+const bar = (pct, label) => `<div class="bar" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct}%"></i></div>`;
+const place = (b) => `${C.usesPages(b) ? `Page ${C.pageAt(b).toLocaleString()} of ${b.pages.toLocaleString()}, ` : ''}${Math.round(b.progress)}%`;
 const empty = (title, text, btn = '') => `<div class="empty">${icon('moon')}<h2>${title}</h2><p>${text}</p>${btn}</div>`;
 
 // ---------- Home ----------
@@ -77,7 +79,9 @@ function home() {
   </section>
   <section><h2>Currently enchanted by</h2>${reading.length ? reading.map((b) => `<div class="now">
       <button class="bare" data-act="open" data-id="${esc(b.id)}" aria-label="${esc(b.title)}">${cover(b)}</button>
-      <div><h3>${esc(b.title)}</h3><p class="soft">${esc(b.author)} ${fmt(b.format)}</p><button class="btn" data-act="finish" data-id="${esc(b.id)}">I finished it</button></div></div>`).join('')
+      <div><h3>${esc(b.title)}</h3><p class="soft">${esc(b.author)} ${fmt(b.format)}</p>
+        ${bar(b.progress, `Progress in ${b.title}`)}<p class="soft">${place(b)}</p>
+        <div class="pair"><button class="btn quiet" data-act="progress" data-id="${esc(b.id)}">Update</button><button class="btn" data-act="finish" data-id="${esc(b.id)}">Finished</button></div></div></div>`).join('')
     : '<p class="soft">Nothing on your nightstand yet.</p><button class="btn quiet" data-act="add">Find your next book</button>'}</section>
   ${goalShelf()}
   <section><h2>Four favorites</h2>${favs.length ? `<div class="grid four">${favs.map(tile).join('')}</div>` : '<p class="soft">Open any book you’ve read and tap the heart to show it here.</p>'}</section>
@@ -104,7 +108,7 @@ function shelfGrid() {
   const books = shelfBooks();
   if (!books.length) return ui.q || ui.format ? '<p class="soft pad">No books match.</p>' : '<p class="soft pad">No books here yet.</p>';
   const dnf = ui.shelf === 'read' && !ui.list ? books.filter((b) => b.status === 'dnf').length : 0;
-  return `<p class="soft">${plural(books.length, 'book')}${dnf ? `, including ${dnf.toLocaleString()} you didn’t finish` : ''}</p><p class="soft covernote">${coverNote()}</p><div class="grid">${books.map(tile).join('')}</div>`;
+  return `<p class="soft">${plural(books.length, 'book')}${dnf ? `, including ${dnf.toLocaleString()} you didn’t finish` : ''}</p><div class="soft covernote">${coverNote()}</div><div class="grid">${books.map(tile).join('')}</div>`;
 }
 function library() {
   const list = S.lists.find((l) => l.id === ui.list);
@@ -198,8 +202,9 @@ function showBook(id) {
       <p class="meta">${icon(b.format)}${C.FORMATS[b.format]}${b.pages ? `, ${plural(b.pages, 'page')}` : ''}</p>${stars(b.rating)}${b.status === 'dnf' ? '<p><span class="tag">Didn’t finish</span></p>' : ''}</div></div>
     <div class="actions"><button class="btn" data-act="${next[0]}" ${I}>${next[1]}</button>
       ${C.isRead(b) ? `<button class="btn quiet" data-act="fav" ${I} aria-pressed="${fav}">${icon('heart', fav ? 'full' : '')}Favorite</button>` : ''}
-      ${b.status === 'reading' ? `<button class="btn quiet" data-act="stop" ${I}>Didn’t finish</button>` : ''}
+      ${b.status === 'reading' ? `<button class="btn quiet" data-act="progress" ${I}>Update progress</button><button class="btn quiet" data-act="stop" ${I}>Didn’t finish</button>` : ''}
       <button class="btn quiet" data-act="edit" ${I}>Edit</button></div>
+    ${b.status === 'reading' ? `<h3>Progress</h3>${bar(b.progress, 'Reading progress')}<p class="soft">${place(b)}</p>` : ''}
     ${C.isLogged(b) ? `<h3>Review</h3>${b.review ? `<p class="review">${esc(b.review)}</p>` : `<p class="soft">No review yet. <button class="link" data-act="edit" ${I}>Write one</button></p>`}
     ${b.reads.length ? `<h3>Finished</h3><p>${b.reads.map((d) => (d ? nice(d) : 'Date unknown')).join('<br>')}</p>` : ''}
     ${b.status === 'dnf' ? `<h3>Stopped reading</h3><p>${b.stopped ? nice(b.stopped) : 'Date unknown'}</p>` : ''}` : ''}
@@ -296,10 +301,10 @@ async function search(q) {
 }
 
 // Looks up missing covers in the background, newest reads first: by ISBN, then by title and author, both in batches.
-let finding = false, searchedISBN = new Set();
+let finding = false, coverTotal = 0, searchedISBN = new Set();
 const needCover = () => S.books.filter((b) => !b.cover && !b.coverTried);
-const coverNote = () => { const n = needCover().length; return finding && n ? `Looking for covers: ${n.toLocaleString()} to go. Keep Spellbound open.` : ''; };
-const showCoverNote = () => { for (const el of document.querySelectorAll('.covernote')) el.textContent = coverNote(); };
+const coverNote = () => { const n = needCover().length; return finding && n ? `${bar(((coverTotal - n) / coverTotal) * 100, 'Cover search')}Looking for covers: ${n.toLocaleString()} to go. Keep Spellbound open.` : ''; };
+const showCoverNote = () => { for (const el of document.querySelectorAll('.covernote')) el.innerHTML = coverNote(); };
 function setCover(b, n) {
   b.cover = n;
   for (const el of document.querySelectorAll(`[data-cover="${CSS.escape(b.id)}"]`)) if (!$('img', el)) el.insertAdjacentHTML('beforeend', coverImg(n));
@@ -309,7 +314,9 @@ async function findCovers() {
   finding = true;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let failures = 0;
+  coverTotal = needCover().length;
   while (needCover().length && failures < 6) {
+    coverTotal = Math.max(coverTotal, needCover().length);
     showCoverNote();
     const need = needCover().sort((x, y) => C.lastDate(y).localeCompare(C.lastDate(x)));
     const isbn = need.filter((b) => b.isbn && !searchedISBN.has(b.id)).slice(0, 20);
@@ -348,7 +355,7 @@ function showSettings() {
       <ol><li>On a computer, open Goodreads and go to My Books, then Import and Export.</li><li>Choose Export Library and download the file.</li><li>Send it to your phone with AirDrop, iCloud Drive, or email, and save it to Files.</li></ol>
       <p class="soft">Every book you’ve read comes in, including ones you didn’t finish. Your Want to Read shelf stays out. Importing again later won’t create duplicates.</p>
       <label class="btn file">Choose Goodreads file<input type="file" id="gr"></label></section>
-    ${S.books.some((b) => !b.cover) ? `<section><h3>Book covers</h3><p>${plural(S.books.filter((b) => !b.cover).length, 'book')} without a cover picture.</p><p class="soft covernote">${coverNote()}</p>
+    ${S.books.some((b) => !b.cover) ? `<section><h3>Book covers</h3><p>${plural(S.books.filter((b) => !b.cover).length, 'book')} without a cover picture.</p><div class="soft covernote">${coverNote()}</div>
       <button class="btn quiet" data-act="recover">Look again</button></section>` : ''}
     <section><h3>Backup</h3><p>Your library is stored only on this phone. Save a copy to Files or iCloud Drive now and then.</p>
       <p class="soft">${S.lastBackup ? `Last backup: ${nice(S.lastBackup)}` : 'No backup yet.'}</p>
@@ -410,6 +417,13 @@ const actions = {
   },
   finish: (d) => showForm('finish', book(d.id)), edit: (d) => showForm('edit', book(d.id)),
   stop: (d) => showForm('edit', { ...book(d.id), status: 'dnf', stopped: C.dayKey() }),
+  progress(d) {
+    const b = book(d.id), pages = C.usesPages(b);
+    openSheet(`<form id="progressform" data-id="${esc(b.id)}"><div class="bookhead">${cover(b)}<div><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p></div></div>
+      ${pages ? `<label>Page you’re on, out of ${b.pages.toLocaleString()}<input name="page" type="number" inputmode="numeric" min="0" max="${b.pages}" value="${C.pageAt(b) || ''}"></label>` : ''}
+      <label>How far along<input name="pct" type="range" min="0" max="100" step="any" value="${b.progress}"></label><output class="big"><b>${Math.round(b.progress)}</b>%</output>
+      <button class="btn wide">Save progress</button></form>`, 'Update progress');
+  },
   start(d) { book(d.id).status = 'reading'; changed(); sheet.close(); toast('Enjoy the story!'); },
   fav(d) {
     if (S.favorites.includes(d.id)) S.favorites = S.favorites.filter((x) => x !== d.id);
@@ -475,6 +489,11 @@ document.addEventListener('submit', (e) => {
   e.preventDefault();
   const f = e.target, d = new FormData(f);
   if (f.id === 'bookform') submitBook(f);
+  if (f.id === 'progressform') {
+    const b = book(f.dataset.id);
+    b.progress = Math.min(100, Math.max(0, +d.get('pct') || 0));
+    if (b.progress === 100) { changed(); showForm('finish', b); } else { sheet.close(); changed(); toast('Progress saved.'); }
+  }
   if (f.id === 'find') search(d.get('q').trim());
   if (f.id === 'goalform') { S.goals[thisYear()] = +d.get('n'); sheet.close(); const won = changed(); if (won.length) celebrate(null, won); }
   if (f.id === 'listform') {
@@ -485,7 +504,14 @@ document.addEventListener('submit', (e) => {
     if (f.dataset.id) showBook(f.dataset.id); else sheet.close();
   }
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'q') { ui.q = e.target.value; $('#results').innerHTML = shelfGrid(); } });
+document.addEventListener('input', (e) => {
+  const f = e.target.form;
+  if (f?.id === 'progressform') {
+    const { pages } = book(f.dataset.id), { page, pct } = f.elements;
+    if (e.target === page) pct.value = Math.min(100, (page.value / pages) * 100); else if (page) page.value = Math.round((pct.value * pages) / 100);
+    $('output b', f).textContent = Math.round(pct.value);
+  }
+  if (e.target.id === 'q') { ui.q = e.target.value; $('#results').innerHTML = shelfGrid(); } });
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.id === 'sort') { ui.sort = t.value; $('#results').innerHTML = shelfGrid(); }

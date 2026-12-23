@@ -116,3 +116,10 @@ test('covers match on title and author, never a different book', () => {
   assert.equal(c.matchCover({ title: 'Sun', author: 'Fay Example' }, docs), 0);
   assert.equal(c.coverQuery([{ title: 'Say "Hi": Sub', author: 'Al Example Jr.' }, { title: 'B', author: '' }]), '(title:"Say Hi" AND author:"Example") OR (title:"B")');
 });
+
+test('reading progress is kept only while reading', () => {
+  const b = { title: 'A', pages: 404, progress: (123 / 404) * 100 };
+  assert.equal(c.pageAt(c.normalizeBook({ ...b, status: 'reading' })), 123);
+  assert.equal(c.normalizeBook({ ...b, status: 'read' }).progress, 0);
+  assert.equal(c.normalizeBook({ status: 'reading', progress: 'x' }).progress, 0);
+});

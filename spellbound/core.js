@@ -142,6 +142,7 @@ export function normalizeBook(b) {
     id: String(b.id || uid()), gid: String(b.gid || ''), title: clean(b.title) || 'Untitled',
     series: clean(b.series), author: clean(b.author), isbn: String(b.isbn || ''), pages: int(b.pages, 99999),
     format: Object.hasOwn(FORMATS, b.format) ? b.format : 'print', status, rating: int(b.rating, 5),
+    progress: status === 'reading' ? Math.min(100, Math.max(0, Number(b.progress) || 0)) : 0, // percent
     stopped: status === 'dnf' ? validDate(b.stopped) : '', source: ['read', 'dnf'].includes(b.source) ? b.source : '',
     review: String(b.review || ''), reads: reads.sort(), added: validDate(b.added) || dayKey(),
     cover: int(b.cover, 1e12), coverTried: !!b.coverTried,
@@ -165,6 +166,8 @@ export function restoreState(raw) {
 }
 
 // ---------- Derived ----------
+export const usesPages = (b) => b.pages > 0 && b.format !== 'audio';
+export const pageAt = (b) => Math.round((b.progress * b.pages) / 100);
 export const isRead = (b) => b.reads.length > 0;
 export const isLogged = (b) => isRead(b) || b.status === 'dnf';
 export const lastRead = (b) => b.reads.reduce((a, d) => (d > a ? d : a), '');

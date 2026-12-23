@@ -1,5 +1,5 @@
 // Network first, so updates arrive on the next open; the saved copy is used offline.
-const CACHE = 'spellbound-v5';
+const CACHE = 'spellbound-v6';
 const SHELL = ['./', 'app.css', 'app.js', 'core.js', 'icons.js', 'store.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
   'fonts/elsie-latin-400-normal.woff2', 'fonts/elsie-swash-caps-latin-900-normal.woff2',
   'fonts/alegreya-sans-latin-400-normal.woff2', 'fonts/alegreya-sans-latin-700-normal.woff2',
